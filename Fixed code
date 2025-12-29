@@ -1,0 +1,57 @@
+%%writefile app.py
+import streamlit as st
+import pandas as pd
+import cv2
+import mediapipe as mp
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+
+st.set_page_config(page_title="Chess Talent Detection", layout="wide")
+st.title("♟️ سیستم استعدادیابی شطرنج با بینایی ماشین")
+
+st.header("📂 آپلود دیتاست آموزشی")
+uploaded_file = st.file_uploader("دیتاست CSV را آپلود کنید", type=["csv"])
+
+model = None
+
+if uploaded_file is not None:
+    df = pd.read_csv(uploaded_file)
+    st.dataframe(df)
+    X = df[["age", "training_hours", "focus_score"]]
+    y = df["talent"]
+    model = LogisticRegression()
+    model.fit(X, y)
+
+st.header("🧑‍💼 اطلاعات بازیکن")
+name = st.text_input("نام بازیکن")
+age = st.number_input("سن", 6, 60)
+training = st.number_input("ساعات تمرین هفتگی", 0, 50)
+
+st.header("👁️ تحلیل تمرکز")
+start = st.button("▶️ شروع")
+
+mp_pose = mp.solutions.pose
+pose = mp_pose.Pose()
+
+focus_scores = []
+
+if start:
+    cap = cv2.VideoCapture(0)
+    for _ in range(30):
+        ret, frame = cap.read()
+        if not ret:
+            break
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        results = pose.process(rgb)
+        if results.pose_landmarks:
+            nose = results.pose_landmarks.landmark[0]
+            focus_scores.append(1 - abs(nose.x - 0.5))
+    cap.release()
+
+if model and focus_scores:
+    focus = np.mean(focus_scores) * 10
+    result = model.predict([[age, training, focus]])
+    if result[0] == 1:
+        st.success("بازیکن مستعد شطرنج است")
+    else:
+        st.warning("نیاز به تمرین بیشتر")
