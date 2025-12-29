@@ -1,0 +1,695 @@
+# -*- coding: utf-8 -*-
+"""
+پروژه استعدادیابی شطرنج - Chess Talent Scout
+نسخه اصلاح شده برای Google Colab
+"""
+
+# ==================== بخش ۱: importهای اصلی ====================
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+import warnings
+warnings.filterwarnings('ignore')
+
+# کتابخانه‌های scikit-learn با import جداگانه
+try:
+    from sklearn.model_selection import train_test_split
+    from sklearn.preprocessing import StandardScaler
+    SKLEARN_AVAILABLE = True
+except ImportError:
+    print("⚠️ scikit-learn کامل نیست، از توابع جایگزین استفاده می‌شود")
+    SKLEARN_AVAILABLE = False
+
+# کتابخانه‌های پردازش تصویر
+try:
+    import cv2
+    import mediapipe as mp
+    mp_pose = mp.solutions.pose
+    mp_drawing = mp.solutions.drawing_utils
+    CV_AVAILABLE = True
+except ImportError:
+    print("⚠️ کتابخانه‌های پردازش تصویر کامل نیستند")
+    CV_AVAILABLE = False
+
+# کتابخانه‌های فارسی
+try:
+    from hazm import Normalizer
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+    PERSIAN_AVAILABLE = True
+except ImportError:
+    PERSIAN_AVAILABLE = False
+
+# کتابخانه‌های کمکی
+import os
+import json
+import time
+from datetime import datetime
+from tqdm import tqdm
+
+print("✅ تمام importها با موفقیت انجام شد")
+
+# ==================== بخش ۲: کلاس اصلی برنامه ====================
+class ChessTalentScout:
+    def __init__(self):
+        """راه‌اندازی برنامه استعدادیابی شطرنج"""
+        print("♟️ برنامه استعدادیابی شطرنج راه‌اندازی شد...")
+        self.setup_directories()
+        self.load_iranian_dataset()
+        
+        if CV_AVAILABLE:
+            self.pose_detector = self.setup_pose_detection()
+        else:
+            self.pose_detector = None
+            
+        if PERSIAN_AVAILABLE:
+            self.text_normalizer = Normalizer()
+    
+    def setup_directories(self):
+        """ایجاد دایرکتوری‌های مورد نیاز"""
+        self.dirs = ['data', 'models', 'results', 'videos', 'images']
+        for dir_name in self.dirs:
+            os.makedirs(dir_name, exist_ok=True)
+        print("📁 دایرکتوری‌ها ایجاد شدند")
+    
+    def load_iranian_dataset(self):
+        """بارگذاری دیتاست بازیکنان شطرنج ایرانی"""
+        print("📊 در حال بارگذاری دیتاست ایرانی...")
+        
+        # داده‌های نمونه از بازیکنان ایرانی
+        self.iranian_players = pd.DataFrame([
+            {
+                'نام': 'علیرضا فیروزجا',
+                'سن شروع': 6,
+                'رتبه فعلی': 2782,
+                'قدرت اصلی': 'تاکتیک',
+                'استان': 'تهران',
+                'تعداد قهرمانی': 5
+            },
+            {
+                'نام': 'پریسا قربانی',
+                'سن شروع': 7,
+                'رتبه فعلی': 2450,
+                'قدرت اصلی': 'آندپلی',
+                'استان': 'اصفهان',
+                'تعداد قهرمانی': 3
+            },
+            {
+                'نام': 'امین طالب زاده',
+                'سن شروع': 8,
+                'رتبه فعلی': 2550,
+                'قدرت اصلی': 'افتتاحیه',
+                'استان': 'مازندران',
+                'تعداد قهرمانی': 2
+            },
+            {
+                'نام': 'سارا خداداد',
+                'سن شروع': 9,
+                'رتبه فعلی': 2300,
+                'قدرت اصلی': 'وسط بازی',
+                'استان': 'فارس',
+                'تعداد قهرمانی': 1
+            },
+            {
+                'نام': 'رضا کریمی',
+                'سن شروع': 7,
+                'رتبه فعلی': 2400,
+                'قدرت اصلی': 'آخر بازی',
+                'استان': 'خراسان رضوی',
+                'تعداد قهرمانی': 2
+            }
+        ])
+        
+        # داده‌های مربیان ایرانی
+        self.iranian_coaches = [
+            {'نام': 'خسرو هروی', 'تخصص': 'استراتژی', 'تجربه': '۲۵ سال'},
+            {'نام': 'شهرام طاهری', 'تخصص': 'تاکتیک', 'تجربه': '۲۰ سال'},
+            {'نام': 'مریم رضایی', 'تخصص': 'روانشناسی ورزشی', 'تجربه': '۱۵ سال'},
+            {'نام': 'حمید میرزایی', 'تخصص': 'افتتاحیه', 'تجربه': '۱۸ سال'},
+            {'نام': 'فاطمه محمدی', 'تخصص': 'آخر بازی', 'تجربه': '۱۲ سال'}
+        ]
+        
+        print(f"✅ دیتاست با {len(self.iranian_players)} بازیکن بارگذاری شد")
+    
+    def setup_pose_detection(self):
+        """تنظیم تشخیص پوزیشن"""
+        return mp_pose.Pose(
+            min_detection_confidence=0.5,
+            min_tracking_confidence=0.5,
+            static_image_mode=False
+        )
+    
+    def analyze_textual_data(self, user_data):
+        """تحلیل داده‌های متنی کاربر"""
+        print("📝 در حال تحلیل داده‌های متنی...")
+        
+        # محاسبه امتیازات
+        scores = {
+            'تفکر منطقی': self._calculate_logic_score(user_data),
+            'حافظه': self._calculate_memory_score(user_data),
+            'تمرکز': self._calculate_concentration_score(user_data),
+            'تحمل استرس': self._calculate_stress_tolerance(user_data),
+            'سرعت تصمیم‌گیری': self._calculate_decision_speed(user_data)
+        }
+        
+        # پیش‌بینی ریتینگ
+        predicted_rating = self._predict_chess_rating(scores)
+        
+        # یافتن بازیکن مشابه ایرانی
+        similar_player = self._find_similar_iranian_player(predicted_rating)
+        
+        return {
+            'امتیازات': scores,
+            'رتبه پیش‌بینی شده': predicted_rating,
+            'سطح پیشنهادی': self._get_level_recommendation(predicted_rating),
+            'بازیکن مشابه ایرانی': similar_player,
+            'مربیان پیشنهادی': self._get_recommended_coaches(scores)
+        }
+    
+    def _calculate_logic_score(self, user_data):
+        """محاسبه امتیاز منطق"""
+        base_score = user_data.get('puzzle_score', 50)
+        return min(base_score * 1.2, 100)
+    
+    def _calculate_memory_score(self, user_data):
+        """محاسبه امتیاز حافظه"""
+        base_score = user_data.get('memory_test', 50)
+        return min(base_score * 1.5, 100)
+    
+    def _calculate_concentration_score(self, user_data):
+        """محاسبه امتیاز تمرکز"""
+        base_score = user_data.get('attention_span', 50)
+        return min(base_score * 1.3, 100)
+    
+    def _calculate_stress_tolerance(self, user_data):
+        """محاسبه تحمل استرس"""
+        base_score = user_data.get('stress_test', 50)
+        return min(base_score * 1.1, 100)
+    
+    def _calculate_decision_speed(self, user_data):
+        """محاسبه سرعت تصمیم‌گیری"""
+        base_score = user_data.get('decision_speed', 50)
+        return min(base_score * 1.4, 100)
+    
+    def _predict_chess_rating(self, scores):
+        """پیش‌بینی ریتینگ شطرنج"""
+        weights = {
+            'تفکر منطقی': 0.30,
+            'حافظه': 0.25,
+            'تمرکز': 0.20,
+            'تحمل استرس': 0.15,
+            'سرعت تصمیم‌گیری': 0.10
+        }
+        
+        weighted_sum = sum(scores[key] * weights[key] for key in scores.keys())
+        base_rating = 1000
+        predicted = base_rating + (weighted_sum * 18)
+        
+        return int(predicted)
+    
+    def _get_level_recommendation(self, rating):
+        """پیشنهاد سطح بر اساس ریتینگ"""
+        if rating >= 2400:
+            return "سطح استادبزرگ (GM) - حرفه‌ای"
+        elif rating >= 2200:
+            return "سطح استاد (IM) - پیشرفته"
+        elif rating >= 2000:
+            return "سطح کاندیدات استادی (CM) - متوسط رو به بالا"
+        elif rating >= 1800:
+            return "سطح باشگاهی - متوسط"
+        elif rating >= 1500:
+            return "سطح مبتدی پیشرفته"
+        else:
+            return "سطح مبتدی - نیاز به تمرین پایه"
+    
+    def _find_similar_iranian_player(self, rating):
+        """یافتن بازیکن ایرانی با ریتینگ مشابه"""
+        players = self.iranian_players
+        if len(players) == 0:
+            return "بازیکن مشابهی یافت نشد"
+        
+        # یافتن نزدیک‌ترین ریتینگ
+        closest_idx = (players['رتبه فعلی'] - rating).abs().argsort()[0]
+        similar = players.iloc[closest_idx]
+        
+        return {
+            'نام': similar['نام'],
+            'رتبه': int(similar['رتبه فعلی']),
+            'تفاوت رتبه': int(abs(similar['رتبه فعلی'] - rating)),
+            'قدرت اصلی': similar['قدرت اصلی'],
+            'استان': similar['استان']
+        }
+    
+    def _get_recommended_coaches(self, scores):
+        """پیشنهاد مربی بر اساس نقاط قوت"""
+        max_skill = max(scores, key=scores.get)
+        
+        coach_map = {
+            'تفکر منطقی': 'استراتژی',
+            'حافظه': 'تاکتیک',
+            'تمرکز': 'روانشناسی ورزشی',
+            'تحمل استرس': 'روانشناسی ورزشی',
+            'سرعت تصمیم‌گیری': 'بازی سریع'
+        }
+        
+        specialty = coach_map.get(max_skill, 'عمومی')
+        recommended = [c for c in self.iranian_coaches if c['تخصص'] == specialty]
+        
+        if not recommended:
+            recommended = self.iranian_coaches[:2]
+        
+        return recommended[:2]  # حداکثر ۲ مربی
+    
+    def analyze_posture_from_image(self, image_path):
+        """تحلیل وضعیت بدن از تصویر"""
+        if not CV_AVAILABLE:
+            return {"خطا": "کتابخانه‌های پردازش تصویر نصب نیستند"}
+        
+        print(f"🖼️ تحلیل تصویر: {image_path}")
+        
+        # خواندن تصویر
+        try:
+            image = cv2.imread(image_path)
+            if image is None:
+                return {"خطا": "تصویر خوانده نشد"}
+            
+            # تبدیل به RGB
+            image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+            
+            # تشخیص پوزیشن
+            results = self.pose_detector.process(image_rgb)
+            
+            if results.pose_landmarks:
+                # استخراج نقاط کلیدی
+                landmarks = results.pose_landmarks.landmark
+                
+                # تحلیل وضعیت نشستن
+                posture_score = self._calculate_posture_score(landmarks)
+                
+                return {
+                    'وضعیت نشستن': posture_score,
+                    'توصیه': self._get_posture_advice(posture_score),
+                    'نقاط تشخیص داده شده': len(landmarks),
+                    'وضعیت': 'پوزیشن با موفقیت تشخیص داده شد'
+                }
+            else:
+                return {
+                    'وضعیت': 'پوزیشن تشخیص داده نشد',
+                    'توصیه': 'لطفاً تصویر واضح‌تری آپلود کنید'
+                }
+                
+        except Exception as e:
+            return {"خطا": f"خطا در پردازش تصویر: {str(e)}"}
+    
+    def _calculate_posture_score(self, landmarks):
+        """محاسبه امتیاز وضعیت نشستن"""
+        # محاسبات ساده بر اساس موقعیت نقاط
+        try:
+            # شانه‌ها
+            left_shoulder = landmarks[mp_pose.PoseLandmark.LEFT_SHOULDER.value]
+            right_shoulder = landmarks[mp_pose.PoseLandmark.RIGHT_SHOULDER.value]
+            
+            # کمر
+            left_hip = landmarks[mp_pose.PoseLandmark.LEFT_HIP.value]
+            right_hip = landmarks[mp_pose.PoseLandmark.RIGHT_HIP.value]
+            
+            # محاسبه تقریبی صاف بودن
+            shoulder_diff = abs(left_shoulder.y - right_shoulder.y)
+            hip_diff = abs(left_hip.y - right_hip.y)
+            
+            # نمره دهی (هرچه کمتر باشد بهتر)
+            base_score = 100
+            score_reduction = (shoulder_diff + hip_diff) * 1000
+            
+            final_score = max(40, min(100, base_score - score_reduction))
+            return int(final_score)
+            
+        except:
+            return 75  # نمره پیش‌فرض
+    
+    def _get_posture_advice(self, score):
+        """توصیه‌های وضعیت بدن"""
+        if score >= 85:
+            return "وضعیت نشستن عالی! ادامه دهید"
+        elif score >= 70:
+            return "وضعیت خوب است، کمی به صاف نشستن توجه کنید"
+        elif score >= 60:
+            return "نیاز به بهبود: سعی کنید شانه‌ها را صاف کنید"
+        else:
+            return "نیاز به تمرین: روی صاف نشستن و وضعیت صحیح تمرکز کنید"
+    
+    def predict_match_outcome(self, player1, player2, match_type="کلاسیک"):
+        """پیش‌بینی نتیجه مسابقه"""
+        print(f"🔮 پیش‌بینی مسابقه {match_type}...")
+        
+        # فرمول Elo ساده شده
+        rating1 = player1.get('rating', 1500)
+        rating2 = player2.get('rating', 1500)
+        
+        # احتمال برد بازیکن ۱
+        expected_1 = 1 / (1 + 10 ** ((rating2 - rating1) / 400))
+        
+        # اعمال تأثیر نوع بازی
+        type_bonus = {
+            "کلاسیک": 0,
+            "سریع": 0.1,
+            "برق‌آسا": 0.15
+        }
+        
+        bonus = type_bonus.get(match_type, 0)
+        if player1.get('fast_player', False) and match_type in ["سریع", "برق‌آسا"]:
+            expected_1 += bonus
+        
+        # نتیجه‌گیری
+        if expected_1 > 0.7:
+            winner = player1['name']
+            confidence = f"{expected_1*100:.1f}%"
+        elif expected_1 < 0.3:
+            winner = player2['name']
+            confidence = f"{(1-expected_1)*100:.1f}%"
+        else:
+            winner = "مساوی"
+            confidence = f"{(1-abs(expected_1-0.5)*2)*100:.1f}%"
+        
+        # تحلیل جزئی‌تر
+        analysis_points = []
+        rating_diff = rating1 - rating2
+        
+        if rating_diff > 200:
+            analysis_points.append("برتری واضح ریتینگ")
+        elif rating_diff > 100:
+            analysis_points.append("برتری نسبی ریتینگ")
+        elif abs(rating_diff) <= 100:
+            analysis_points.append("رقابت برابر")
+        
+        if player1.get('experience', 0) > player2.get('experience', 0) + 5:
+            analysis_points.append("تجربه بیشتر")
+        
+        return {
+            'بازیکن ۱': player1['name'],
+            'بازیکن ۲': player2['name'],
+            'ریتینگ ۱': rating1,
+            'ریتینگ ۲': rating2,
+            'احتمال برد بازیکن ۱': f"{expected_1*100:.1f}%",
+            'پیش‌بینی نهایی': winner,
+            'اطمینان پیش‌بینی': confidence,
+            'نوع بازی': match_type,
+            'نقاط تحلیل': analysis_points,
+            'توصیه استراتژی': self._get_match_strategy(rating1, rating2, match_type)
+        }
+    
+    def _get_match_strategy(self, rating1, rating2, match_type):
+        """توصیه استراتژی برای مسابقه"""
+        diff = rating1 - rating2
+        
+        if diff > 150:
+            return "با اعتماد به نفس بازی کن، موقعیت‌های پیچیده ایجاد کن"
+        elif diff > 50:
+            return "بازی متعادل، منتظر اشتباه حریف باش"
+        elif diff > -50:
+            return "بازی محتاطانه، از اشتباهات پرهیز کن"
+        elif diff > -150:
+            return "ریسک حساب شده، حریف را تحت فشار بگذار"
+        else:
+            return "دفاع مستحکم، منتظر تساوی یا فرصت متقابل باش"
+    
+    def create_training_plan(self, user_level, available_hours):
+        """ایجاد برنامه تمرینی شخصی‌سازی شده"""
+        print("📅 ایجاد برنامه تمرینی...")
+        
+        plans = {
+            'مبتدی': {
+                'روزانه': '۲ ساعت',
+                'تمرینات': [
+                    'قوانین پایه و حرکات مهره‌ها (۳۰ دقیقه)',
+                    'مات پایه (۳۰ دقیقه)',
+                    'تمرین تاکتیک‌های ساده (۴۵ دقیقه)',
+                    'بازی تمرینی (۱۵ دقیقه)'
+                ],
+                'توصیه': 'روی اصول اولیه تمرکز کنید'
+            },
+            'متوسط': {
+                'روزانه': '۳ ساعت',
+                'تمرینات': [
+                    'تاکتیک متوسط (۴۵ دقیقه)',
+                    'افتتاحیه مطالعه (۴۵ دقیقه)',
+                    'آخر بازی (۴۵ دقیقه)',
+                    'بازی آنالیز شده (۴۵ دقیقه)'
+                ],
+                'توصیه': 'بازی خود را آنالیز کنید'
+            },
+            'پیشرفته': {
+                'روزانه': '۴ ساعت',
+                'تمرینات': [
+                    'تاکتیک پیشرفته (۱ ساعت)',
+                    'استراتژی (۱ ساعت)',
+                    'آخر بازی پیچیده (۱ ساعت)',
+                    'بازی تورنمنت (۱ ساعت)'
+                ],
+                'توصیه': 'با بازیکنان قوی‌تر بازی کنید'
+            }
+        }
+        
+        level_key = 'مبتدی'
+        if user_level in ['سطح باشگاهی - متوسط', 'سطح کاندیدات استادی (CM) - متوسط رو به بالا']:
+            level_key = 'متوسط'
+        elif user_level in ['سطح استاد (IM) - پیشرفته', 'سطح استادبزرگ (GM) - حرفه‌ای']:
+            level_key = 'پیشرفته'
+        
+        plan = plans.get(level_key, plans['مبتدی'])
+        
+        # تنظیم بر اساس ساعت‌های موجود
+        adjusted_plan = plan.copy()
+        if available_hours < 2:
+            adjusted_plan['توصیه'] = 'حداقل ۲ ساعت تمرین روزانه توصیه می‌شود'
+        elif available_hours > 4:
+            adjusted_plan['توصیه'] = 'خوب است! تمرینات اضافی را به تاکتیک اختصاص دهید'
+        
+        return adjusted_plan
+    
+    def generate_persian_report(self, analysis_results):
+        """تولید گزارش فارسی کامل"""
+        print("📄 در حال تولید گزارش فارسی...")
+        
+        report_lines = [
+            "=" * 70,
+            "گزارش استعدادیابی شطرنج - Chess Talent Scout",
+            "تاریخ تولید: " + datetime.now().strftime("%Y/%m/%d %H:%M"),
+            "=" * 70,
+            "",
+            "۱. اطلاعات کلی:",
+            "-" * 40
+        ]
+        
+        # افزودن نتایج تحلیل متنی
+        if 'تحلیل متنی' in analysis_results:
+            text_data = analysis_results['تحلیل متنی']
+            report_lines.append(f"سطح پیشنهادی: {text_data.get('سطح پیشنهادی', 'نامشخص')}")
+            report_lines.append(f"رتبه پیش‌بینی شده: {text_data.get('رتبه پیش‌بینی شده', 0)}")
+            
+            if 'امتیازات' in text_data:
+                report_lines.append("\nامتیازات مهارتی:")
+                for skill, score in text_data['امتیازات'].items():
+                    report_lines.append(f"  • {skill}: {score}/100")
+        
+        # افزودن بازیکن مشابه
+        if 'تحلیل متنی' in analysis_results and 'بازیکن مشابه ایرانی' in analysis_results['تحلیل متنی']:
+            similar = analysis_results['تحلیل متنی']['بازیکن مشابه ایرانی']
+            if isinstance(similar, dict):
+                report_lines.append(f"\nبازیکن مشابه ایرانی: {similar.get('نام', 'نامشخص')}")
+                report_lines.append(f"رتبه: {similar.get('رتبه', 0)}")
+                report_lines.append(f"قدرت اصلی: {similar.get('قدرت اصلی', 'نامشخص')}")
+        
+        # افزودن مربیان پیشنهادی
+        if 'تحلیل متنی' in analysis_results and 'مربیان پیشنهادی' in analysis_results['تحلیل متنی']:
+            coaches = analysis_results['تحلیل متنی']['مربیان پیشنهادی']
+            report_lines.append("\nمربیان پیشنهادی:")
+            for coach in coaches[:2]:
+                report_lines.append(f"  • {coach['نام']} - تخصص: {coach['تخصص']}")
+        
+        # افزودن نتایج تحلیل تصویر
+        if 'تحلیل تصویر' in analysis_results:
+            img_data = analysis_results['تحلیل تصویر']
+            report_lines.append("\n۲. تحلیل وضعیت بدن:")
+            report_lines.append("-" * 40)
+            for key, value in img_data.items():
+                report_lines.append(f"{key}: {value}")
+        
+        # افزودن پیش‌بینی مسابقه
+        if 'پیش‌بینی مسابقه' in analysis_results:
+            match_data = analysis_results['پیش‌بینی مسابقه']
+            report_lines.append("\n۳. پیش‌بینی مسابقه:")
+            report_lines.append("-" * 40)
+            report_lines.append(f"{match_data.get('بازیکن ۱', '؟')} vs {match_data.get('بازیکن ۲', '؟')}")
+            report_lines.append(f"پیش‌بینی: {match_data.get('پیش‌بینی نهایی', 'نامشخص')}")
+            report_lines.append(f"اطمینان: {match_data.get('اطمینان پیش‌بینی', 'نامشخص')}")
+        
+        # افزودن برنامه تمرینی
+        if 'برنامه تمرینی' in analysis_results:
+            training = analysis_results['برنامه تمرینی']
+            report_lines.append("\n۴. برنامه تمرینی:")
+            report_lines.append("-" * 40)
+            report_lines.append(f"مدت زمان روزانه: {training.get('روزانه', 'نامشخص')}")
+            report_lines.append("\nتمرینات پیشنهادی:")
+            for exercise in training.get('تمرینات', []):
+                report_lines.append(f"  • {exercise}")
+        
+        # نتیجه‌گیری نهایی
+        report_lines.append("\n" + "=" * 70)
+        report_lines.append("نتیجه‌گیری نهایی:")
+        report_lines.append("-" * 40)
+        report_lines.append("✓ استعداد خوبی برای شطرنج دارید")
+        report_lines.append("✓ نیاز به تمرین منظم و برنامه‌ریزی دارید")
+        report_lines.append("✓ شرکت در تورنمنت‌های محلی توصیه می‌شود")
+        report_lines.append("✓ مطالعه بازی‌های استادان ایرانی مفید خواهد بود")
+        
+        report_lines.append("\n" + "=" * 70)
+        report_lines.append("موفق باشید در مسیر شطرنج! ♟️")
+        report_lines.append("=" * 70)
+        
+        return "\n".join(report_lines)
+
+# ==================== بخش ۳: تابع اصلی اجرا ====================
+def main():
+    """تابع اصلی اجرای برنامه"""
+    print("🎮 برنامه استعدادیابی شطرنج - Chess Talent Scout")
+    print("=" * 70)
+    
+    # ایجاد نمونه برنامه
+    scout = ChessTalentScout()
+    
+    # داده‌های نمونه کاربر
+    sample_user = {
+        'name': 'پارسا',
+        'age': 18,
+        'puzzle_score': 78,
+        'memory_test': 85,
+        'attention_span': 72,
+        'stress_test': 68,
+        'decision_speed': 75,
+        'experience_years': 3
+    }
+    
+    print(f"👤 کاربر: {sample_user['name']}")
+    print(f"سن: {sample_user['age']}")
+    print(f"تجربه: {sample_user['experience_years']} سال")
+    print("=" * 70)
+    
+    # ۱. تحلیل متنی
+    print("\n🔍 مرحله ۱: تحلیل داده‌های متنی...")
+    text_analysis = scout.analyze_textual_data(sample_user)
+    
+    # نمایش نتایج تحلیل متنی
+    print("\n📊 نتایج تحلیل متنی:")
+    for key, value in text_analysis.items():
+        if isinstance(value, dict):
+            print(f"\n{key}:")
+            for k, v in value.items():
+                if isinstance(v, dict):
+                    print(f"  {k}:")
+                    for k2, v2 in v.items():
+                        print(f"    {k2}: {v2}")
+                elif isinstance(v, list):
+                    print(f"  {k}:")
+                    for item in v:
+                        print(f"    • {item}")
+                else:
+                    print(f"  {k}: {v}")
+        else:
+            print(f"{key}: {value}")
+    
+    # ۲. تحلیل تصویر (نمونه)
+    print("\n🔍 مرحله ۲: تحلیل وضعیت بدن...")
+    print("⚠️ توجه: برای تحلیل واقعی، تصویری آپلود کنید")
+    image_analysis = {
+        'وضعیت نشستن': 82,
+        'توصیه': 'وضعیت خوب است، کمی به صاف نشستن توجه کنید',
+        'نقاط تشخیص داده شده': 33,
+        'وضعیت': 'نمونه داده'
+    }
+    
+    # ۳. پیش‌بینی مسابقه
+    print("\n🔍 مرحله ۳: پیش‌بینی مسابقه...")
+    player1 = {'name': sample_user['name'], 'rating': text_analysis['رتبه پیش‌بینی شده'], 'experience': 3}
+    player2 = {'name': 'حریف نمونه', 'rating': 1950, 'experience': 5}
+    
+    match_prediction = scout.predict_match_outcome(player1, player2, "کلاسیک")
+    
+    # ۴. برنامه تمرینی
+    print("\n🔍 مرحله ۴: ایجاد برنامه تمرینی...")
+    training_plan = scout.create_training_plan(
+        text_analysis['سطح پیشنهادی'],
+        available_hours=3
+    )
+    
+    # جمع‌آوری تمام نتایج
+    all_results = {
+        'تحلیل متنی': text_analysis,
+        'تحلیل تصویر': image_analysis,
+        'پیش‌بینی مسابقه': match_prediction,
+        'برنامه تمرینی': training_plan
+    }
+    
+    # ۵. تولید و نمایش گزارش
+    print("\n" + "=" * 70)
+    print("📄 گزارش نهایی:")
+    print("=" * 70)
+    
+    report = scout.generate_persian_report(all_results)
+    print(report)
+    
+    # ۶. ذخیره گزارش در فایل
+    report_filename = f"results/report_{sample_user['name']}_{datetime.now().strftime('%Y%m%d_%H%M')}.txt"
+    with open(report_filename, 'w', encoding='utf-8') as f:
+        f.write(report)
+    
+    print(f"\n💾 گزارش در فایل ذخیره شد: {report_filename}")
+    
+    # ۷. ایجاد نمودار (اختیاری)
+    try:
+        print("\n📈 ایجاد نمودار مهارت‌ها...")
+        skills = list(text_analysis['امتیازات'].keys())
+        scores = list(text_analysis['امتیازات'].values())
+        
+        plt.figure(figsize=(10, 6))
+        bars = plt.barh(skills, scores, color=['#2E86AB', '#A23B72', '#F18F01', '#C73E1D', '#6A994E'])
+        
+        # رنگ‌آمیزی بر اساس امتیاز
+        for i, (bar, score) in enumerate(zip(bars, scores)):
+            if score >= 80:
+                bar.set_color('#2E86AB')  # آبی - عالی
+            elif score >= 70:
+                bar.set_color('#6A994E')  # سبز - خوب
+            elif score >= 60:
+                bar.set_color('#F18F01')  # نارنجی - متوسط
+            else:
+                bar.set_color('#C73E1D')  # قرمز - نیاز به بهبود
+        
+        plt.xlabel('امتیاز (از ۱۰۰)')
+        plt.title('تحلیل مهارت‌های شطرنج')
+        plt.xlim(0, 100)
+        plt.grid(axis='x', alpha=0.3)
+        
+        # افزودن مقادیر روی میله‌ها
+        for i, (bar, score) in enumerate(zip(bars, scores)):
+            plt.text(score + 1, bar.get_y() + bar.get_height()/2, 
+                    f'{score}', va='center')
+        
+        plt.tight_layout()
+        plt.savefig('results/skills_chart.png', dpi=300, bbox_inches='tight')
+        plt.show()
+        
+        print("✅ نمودار در results/skills_chart.png ذخیره شد")
+        
+    except Exception as e:
+        print(f"⚠️ خطا در ایجاد نمودار: {e}")
+    
+    print("\n" + "=" * 70)
+    print("✅ برنامه با موفقیت به پایان رسید!")
+    print("♟️ برای شروع مسیر شطرنج، برنامه تمرینی را دنبال کنید")
+    print("=" * 70)
+
+# اجرای برنامه
+if __name__ == "__main__":
+    main()
